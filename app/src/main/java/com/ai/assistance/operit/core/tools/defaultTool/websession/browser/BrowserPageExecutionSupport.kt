@@ -2139,6 +2139,90 @@ internal fun extractAsyncJsValue(payload: String): String {
     }
 }
 
+/**
+ * Direct JavaScript evaluation without (0, eval) indirection.
+ * Used for trusted internal scripts (IIFEs) that return JSON-serializable values.
+ * Preserves the async bridge contract: wraps result in Promise, handles errors, uses OperitAsyncBridge.
+ */
+internal fun StandardBrowserSessionTools.evaluateJavascriptDirect(
+    webView: WebView,
+    script: String,
+    timeoutMs: Long,
+    interruptResult: (() -> String?)? = null
+): String {
+    val callId = UUID.randomUUID().toString()
+    val pending = PendingAsyncJsCall()
+    StandardBrowserSessionTools.pendingAsyncJsCalls[callId] = pending
+    StandardBrowserSessionTools.mainHandler.post {
+        try {
+            if (!webView.isAttachedToWindow) {
+                StandardBrowserSessionTools.pendingAsyncJsCalls.remove(callId)
+                pending.error = "WebView is not attached"
+                pending.latch.countDown()
+                return@post
+            }
+            // Wrap the script (which should be an IIFE expression) in Promise.resolve
+            // to normalize sync/async results, then bridge via OperitAsyncBridge
+            // Strip trailing semicolons to avoid SyntaxError in Promise.resolve(<expr>;)
+            val cleanScript = script.trim().replace(Regex(";+\\s*$"), "")
+            val wrapped =
+                """
+                (function() {
+                    try {
+                        const operitPromise = Promise.resolve($cleanScript);
+                        operitPromise
+                            .then(function(value) {
+                                let payload;
+                                try {
+                                    payload = JSON.stringify({ ok: true, value: value });
+                                } catch (_) {
+                                    payload = JSON.stringify({ ok: true, value: String(value) });
+                                }
+                                window.OperitAsyncBridge.resolve(${quoteJs(callId)}, payload);
+                            })
+                            .catch(function(error) {
+                                window.OperitAsyncBridge.reject(
+                                    ${quoteJs(callId)},
+                                    String(error && (error.stack || error.message || error) || "Direct execution failed")
+                                );
+                            });
+                    } catch (error) {
+                        window.OperitAsyncBridge.reject(
+                            ${quoteJs(callId)},
+                            String(error && (error.stack || error.message || error) || "Direct execution failed")
+                        );
+                    }
+                    return true;
+                })();
+                """.trimIndent()
+            webView.evaluateJavascript(wrapped, null)
+        } catch (e: Exception) {
+            StandardBrowserSessionTools.pendingAsyncJsCalls.remove(callId)
+            pending.error = e.message ?: "Direct JavaScript wrapper error"
+            pending.latch.countDown()
+        }
+    }
+    val deadline = SystemClock.elapsedRealtime() + timeoutMs
+    while (true) {
+        val remainingMs = deadline - SystemClock.elapsedRealtime()
+        if (remainingMs <= 0L) {
+            StandardBrowserSessionTools.pendingAsyncJsCalls.remove(callId)
+            throw RuntimeException("JavaScript direct execution timeout (${timeoutMs}ms)")
+        }
+        val waitMs = if (interruptResult == null) remainingMs else minOf(remainingMs, 50L)
+        if (pending.latch.await(waitMs, TimeUnit.MILLISECONDS)) {
+            break
+        }
+        val interrupted = interruptResult?.invoke()
+        if (interrupted != null) {
+            StandardBrowserSessionTools.pendingAsyncJsCalls.remove(callId)
+            return interrupted
+        }
+    }
+    pending.error?.let { throw RuntimeException(it) }
+    return pending.result ?: "{\"ok\":true,\"value\":null}"
+}
+
 internal fun StandardBrowserSessionTools.evaluatePageFunction(
     webView: WebView,
     functionSource: String,
@@ -2550,7 +2634,8 @@ internal fun StandardBrowserSessionTools.resolveFullPageCssSize(
                 });
             })();
             """.trimIndent(),
-            "page_size_error"
+            "page_size_error",
+            useIndirectEval = false
         )
 
     val fallbackScale = webView.scale.takeIf { it.isFinite() && it > 0f } ?: 1f
@@ -2660,7 +2745,7 @@ internal fun StandardBrowserSessionTools.resolveElementRect(
             });
         })();
         """.trimIndent()
-    val json = runJsonScript(webView, script, "element_rect_error") ?: return null
+    val json = runJsonScript(webView, script, "element_rect_error", useIndirectEval = false) ?: return null
     if (!json.optBoolean("ok", false)) {
         return null
     }

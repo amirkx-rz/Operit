@@ -1156,7 +1156,7 @@ internal fun StandardBrowserSessionTools.captureSnapshotModel(
             }
         })();
         """.trimIndent()
-    val json = runJsonScript(session.webView, script, "snapshot_capture_error")
+    val json = runJsonScript(session.webView, script, "snapshot_capture_error", useIndirectEval = false)
     if (json?.optBoolean("ok", false) != true) {
         throw RuntimeException(json?.optString("error").orEmpty().ifBlank { "snapshot_capture_error" })
     }

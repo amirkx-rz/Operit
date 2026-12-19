@@ -563,7 +563,7 @@ const UIAutomationSubAgentTools = (function () {
         return { name: s, raw: s };
     }
     async function getInstalledApps() {
-        const appList = await Tools.System.listApps(false);
+        const appList = await Tools.System.listApps(true);
         const rawItems = getStringArrayFromUnknown(appList?.packages);
         const entries = rawItems.map(parseInstalledAppEntry).filter((e) => e.name);
         const nameMap = new Map();

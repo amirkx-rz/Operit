@@ -742,7 +742,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
                 }
             })();
             """.trimIndent()
-        return runJsonScript(session.webView, script, "click_dispatch_error", dialogSession = session)
+        return runJsonScript(session.webView, script, "click_dispatch_error", dialogSession = session, useIndirectEval = false)
     }
 
     private fun dispatchHoverByRef(webView: WebView, ref: String): JSONObject? {
@@ -781,7 +781,7 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
                 }
             })();
             """.trimIndent()
-        return runJsonScript(webView, script, "hover_dispatch_error")
+        return runJsonScript(webView, script, "hover_dispatch_error", useIndirectEval = false)
     }
 
     private fun dispatchDragByRef(webView: WebView, startRef: String, endRef: String): JSONObject? {
@@ -833,14 +833,15 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
                 }
             })();
             """.trimIndent()
-        return runJsonScript(webView, script, "drag_dispatch_error")
+        return runJsonScript(webView, script, "drag_dispatch_error", useIndirectEval = false)
     }
 
     internal fun runJsonScript(
         webView: WebView,
         script: String,
         fallbackError: String,
-        dialogSession: WebSession? = null
+        dialogSession: WebSession? = null,
+        useIndirectEval: Boolean = true
     ): JSONObject? {
         val startedAt = System.currentTimeMillis()
         val interruptResult: (() -> String?)? =
@@ -862,13 +863,21 @@ class StandardBrowserSessionTools(internal val context: Context) : ToolExecutor 
                 null
             }
         return try {
-            val payload =
+            val payload = if (useIndirectEval) {
                 evaluateJavascriptAsync(
                     webView,
                     script,
                     DEFAULT_TIMEOUT_MS.coerceIn(2_000L, 8_000L),
                     interruptResult = interruptResult
                 )
+            } else {
+                evaluateJavascriptDirect(
+                    webView,
+                    script,
+                    DEFAULT_TIMEOUT_MS.coerceIn(2_000L, 8_000L),
+                    interruptResult = interruptResult
+                )
+            }
             JSONObject(extractAsyncJsValue(payload))
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.message ?: fallbackError)

@@ -329,7 +329,7 @@ internal fun StandardBrowserSessionTools.prepareBrowserClickTrace(
             }
         })();
         """.trimIndent()
-    return runJsonScript(session.webView, script, "click_target_preparation_error")
+    return runJsonScript(session.webView, script, "click_target_preparation_error", useIndirectEval = false)
 }
 
 internal fun StandardBrowserSessionTools.observeBrowserClickDocument(
@@ -369,5 +369,5 @@ internal fun StandardBrowserSessionTools.observeBrowserClickDocument(
             });
         })();
         """.trimIndent()
-    return runJsonScript(session.webView, script, "click_document_observation_error")
+    return runJsonScript(session.webView, script, "click_document_observation_error", useIndirectEval = false)
 }

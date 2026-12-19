@@ -105,6 +105,9 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
     // Map of package name to package description (all available packages in market)
     private val availablePackages = ConcurrentHashMap<String, ToolPackage>()
 
+    // Case-insensitive lookup: lowercase name -> canonical name from availablePackages
+    private val lowercaseToCanonical = ConcurrentHashMap<String, String>()
+
     private val packageLoadErrors = ConcurrentHashMap<String, String>()
 
     private val activePackageToolNames = ConcurrentHashMap<String, Set<String>>()
@@ -753,7 +756,14 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
         if (trimmed.isBlank()) {
             return trimmed
         }
-        return resolveToolPkgSubpackageRuntime(trimmed)?.packageName ?: trimmed
+        // 1. First try subpackage alias resolution (case-insensitive)
+        val subpackage = resolveToolPkgSubpackageRuntime(trimmed)
+        if (subpackage != null) return subpackage.packageName
+        
+        // 2. Case-insensitive lookup in availablePackages via lowercaseToCanonical map
+        val lowerInput = trimmed.lowercase()
+        val canonical = lowercaseToCanonical[lowerInput]
+        return canonical ?: trimmed
     }
 
     private fun normalizeEnabledPackageNames(packageNames: List<String>): List<String> {
@@ -1009,6 +1019,12 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
             availablePackages.clear()
             availablePackages.putAll(snapshot.availablePackages)
 
+            // Rebuild case-insensitive lookup map
+            lowercaseToCanonical.clear()
+            snapshot.availablePackages.forEach { (key, _) ->
+                lowercaseToCanonical[key.lowercase()] = key
+            }
+
             toolPkgContainers.clear()
             toolPkgContainers.putAll(snapshot.toolPkgContainers)
 
@@ -1032,8 +1048,10 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
     ) {
         val runtime = toolPkgContainersTarget.remove(containerPackageName) ?: return
         availablePackagesTarget.remove(containerPackageName)
+        lowercaseToCanonical.remove(containerPackageName.lowercase())
         runtime.subpackages.forEach { subpackage ->
             availablePackagesTarget.remove(subpackage.packageName)
+            lowercaseToCanonical.remove(subpackage.packageName.lowercase())
             toolPkgSubpackageByPackageNameTarget.remove(subpackage.packageName)
         }
     }
@@ -2639,6 +2657,9 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
 
             availablePackages[packageMetadata.name] = packageMetadata.copy(isBuiltIn = false)
 
+            // Update case-insensitive lookup map
+            lowercaseToCanonical[packageMetadata.name.lowercase()] = packageMetadata.name
+
             AppLogger.d(TAG, "Successfully imported external package to: ${destinationFile.absolutePath}")
             val marketOrigin =
                 readScriptMarketOrigin(
@@ -4029,12 +4050,14 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
         if (toolPkgContainers.containsKey(packageName)) {
             val container = toolPkgContainers.remove(packageName)
             availablePackages.remove(packageName)
+            lowercaseToCanonical.remove(packageName.lowercase())
             deleteToolPkgCacheDir(packageName)
             destroyToolPkgExecutionEngines(packageName)
 
             val states = getToolPkgSubpackageStatesInternal().toMutableMap()
             container?.subpackages?.forEach { subpackage ->
                 availablePackages.remove(subpackage.packageName)
+                lowercaseToCanonical.remove(subpackage.packageName.lowercase())
                 toolPkgSubpackageByPackageName.remove(subpackage.packageName)
                 states.remove(subpackage.packageName)
             }
@@ -4044,6 +4067,7 @@ private constructor(private val context: Context, private val aiToolHandler: AIT
 
         deleteToolPkgCacheDir(packageName)
         availablePackages.remove(packageName)
+        lowercaseToCanonical.remove(packageName.lowercase())
         toolPkgSubpackageByPackageName.remove(packageName)
     }
 
